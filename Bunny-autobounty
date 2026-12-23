@@ -1,7 +1,9 @@
 -- ============================================================
--- BUNNY AUTOBOUNTY HUB | Neon Purple UI + Bunny Circular Minimize
--- Smooth Fly-Out (No Teleport Error 773) + Target Lock + Combos
+-- BUNNY AUTOBOUNTY HUB | Keyless Silent Aim + Prediction + ESP
+-- Neon Purple UI + Bunny Circular Minimize + PVP/FARM Mode
 -- ============================================================
+
+local script_mode = "PVP" -- "PVP" or "FARM"
 
 local USER = {
     BrandName = "Bunny Autobounty Hub",
@@ -12,18 +14,23 @@ local USER = {
     CardBg = Color3.fromRGB(19, 13, 29),
     BorderNeon = Color3.fromRGB(168, 85, 247),
     AccentBright = Color3.fromRGB(192, 132, 252),
-    AccentDeep = Color3.fromRGB(88, 28, 135),
     StartGlow = Color3.fromRGB(126, 34, 206),
     StopRed = Color3.fromRGB(185, 28, 28),
     TextWhite = Color3.fromRGB(245, 243, 255),
     TextGrey = Color3.fromRGB(165, 155, 185),
 
+    SilentAim = true,
+    SkillPrediction = true,
+    PredictionFactor = 0.70,
+    AimHeightOffset = 1.5,
+
+    ESPEnabled = true,
+    LocalGhost = false,
     OnlyBountyPlayers = false,
     ForcePvP = true,
     FlyOutSafeZone = true,
     FlySpeed = 115,
     FlyTickRate = 0.08,
-    ComboTickRate = 0.10,
     KillsPerPlayerLimit = 3,
     ServerStaySeconds = 60,
 
@@ -114,6 +121,7 @@ local State = {
     Flying = false,
     Hopping = false,
     MenuOpen = false,
+    ESPObjects = {},
 }
 
 -- ============ FORMAT HELPERS ============
@@ -148,8 +156,9 @@ local function FormatMMSS(sec)
     return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
 end
 
-local function GetChar()
-    local c = LocalPlayer.Character
+local function GetChar(plr)
+    local target = plr or LocalPlayer
+    local c = target.Character
     if not c then return nil, nil, nil end
     return c, c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
 end
@@ -205,7 +214,130 @@ local function ForcePvPOn()
     if Net and Net.FireServer then pcall(function() Net:FireServer("TogglePvP") end) end
 end
 
--- ============ WEAPONS ============
+-- ============ SKILL PREDICTION ============
+local function PredictPosition(hrp)
+    if not hrp or not hrp.Parent then return Vector3.zero end
+    local basePos = hrp.Position + Vector3.new(0, USER.AimHeightOffset, 0)
+    if not USER.SkillPrediction then return basePos end
+
+    local ping = LocalPlayer:GetNetworkPing() or 0.05
+    local leadTime = math.clamp(ping * USER.PredictionFactor + 0.04, 0.03, 0.35)
+    local vel = hrp.AssemblyLinearVelocity
+    if vel.Magnitude > 200 then vel = vel.Unit * 200 end
+    return basePos + vel * leadTime
+end
+
+-- ============ SILENT AIM CAMERA LOCK ============
+RunService:BindToRenderStep("BunnySilentAim", Enum.RenderPriority.Camera.Value + 1, function()
+    if not USER.SilentAim then return end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+
+    local t = State.LockedTarget
+    if t and t.HRP and t.HRP.Parent and t.Hum and t.Hum.Health > 0 then
+        local aimPos = PredictPosition(t.HRP)
+        local camPos = cam.CFrame.Position
+        if (aimPos - camPos).Magnitude > 1 then
+            cam.CFrame = CFrame.lookAt(camPos, aimPos)
+        end
+    end
+end)
+
+-- ============ ESP / CHAMS ============
+local function ClearESP()
+    for plr, esp in pairs(State.ESPObjects) do
+        if esp.Highlight then pcall(function() esp.Highlight:Destroy() end) end
+        if esp.Billboard then pcall(function() esp.Billboard:Destroy() end) end
+    end
+    State.ESPObjects = {}
+end
+
+local function UpdateESP()
+    if not USER.ESPEnabled then
+        ClearESP()
+        return
+    end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then continue end
+        local char, hrp, hum = GetChar(plr)
+        if not char or not hrp or not hum then continue end
+
+        local esp = State.ESPObjects[plr]
+        if not esp or not esp.Highlight.Parent then
+            local hl = Instance.new("Highlight")
+            hl.Name = "BunnyESP_" .. plr.Name
+            hl.Adornee = char
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.FillTransparency = 0.55
+            hl.OutlineTransparency = 0
+            hl.OutlineSize = 2
+            hl.Parent = char
+
+            local bb = Instance.new("BillboardGui")
+            bb.Name = "BunnyESPInfo"
+            bb.Adornee = hrp
+            bb.Size = UDim2.new(0, 130, 0, 38)
+            bb.StudsOffset = Vector3.new(0, 3.2, 0)
+            bb.AlwaysOnTop = true
+            bb.Parent = char
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, 0, 1, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.TextStrokeTransparency = 0.2
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 11
+            lbl.TextColor3 = Color3.fromRGB(245, 245, 255)
+            lbl.Parent = bb
+
+            esp = { Highlight = hl, Billboard = bb, Label = lbl }
+            State.ESPObjects[plr] = esp
+        end
+
+        local isLocked = (State.LockedTarget and State.LockedTarget.Player == plr)
+        local pvpOn = IsTargetPvPOn(plr, char)
+        local myChar, myHRP = GetChar()
+        local dist = (myHRP and (myHRP.Position - hrp.Position).Magnitude) or 0
+
+        if isLocked then
+            esp.Highlight.FillColor = Color3.fromRGB(255, 200, 40)
+            esp.Highlight.OutlineColor = Color3.fromRGB(255, 240, 150)
+        elseif pvpOn then
+            esp.Highlight.FillColor = Color3.fromRGB(190, 70, 255)
+            esp.Highlight.OutlineColor = Color3.fromRGB(235, 160, 255)
+        else
+            esp.Highlight.FillColor = Color3.fromRGB(40, 170, 255)
+            esp.Highlight.OutlineColor = Color3.fromRGB(150, 220, 255)
+        end
+
+        esp.Label.Text = string.format(
+            "%s | HP: %d | B: %s | %dm%s",
+            plr.Name,
+            math.floor(hum.Health),
+            FormatCompact(GetBounty(plr)),
+            math.floor(dist),
+            pvpOn and " [PVP]" or " [SAFE]"
+        )
+    end
+end
+
+-- Local Ghost / Invisibility
+local function UpdateLocalGhost()
+    local char = LocalPlayer.Character
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") or p:IsA("Decal") then
+            if p.Name ~= "HumanoidRootPart" then
+                pcall(function()
+                    p.LocalTransparencyModifier = USER.LocalGhost and 1 or 0
+                end)
+            end
+        end
+    end
+end
+
+-- ============ WEAPONS & COMBOS ============
 local WEAPON_PATTERNS = {
     Gun = {"slingshot","flintlock","cannon","bazooka","acidum","magma blaster","serpent bow","kabucha","soul guitar","skull guitar","rifle","blaster","gun","bow","launcher","cannonball"},
     Sword = {"sword","blade","cursed","shark","soul","tushita","yoru","bisento","shisui","cutlass","sabre","saber","katana","trident","staff","pole","wando","guitar","halloween","dual","dark blade","triple"},
@@ -313,14 +445,18 @@ local function LockTarget(t)
     ClearLock()
     if not t then return end
     State.LockedTarget = t
-    local name = t.Player.Name
+    local name = t.Player and t.Player.Name or "Mob"
 
-    State.DeathConn = t.Hum.Died:Connect(function()
-        task.wait(0.2)
-        Stats.Kills = Stats.Kills + 1
-        Stats.KilledPlayers[name] = (Stats.KilledPlayers[name] or 0) + 1
-        ClearLock()
-    end)
+    if t.Hum then
+        State.DeathConn = t.Hum.Died:Connect(function()
+            task.wait(0.2)
+            Stats.Kills = Stats.Kills + 1
+            if name ~= "Mob" then
+                Stats.KilledPlayers[name] = (Stats.KilledPlayers[name] or 0) + 1
+            end
+            ClearLock()
+        end)
+    end
 end
 
 local function FindBestPvPPlayer()
@@ -351,13 +487,34 @@ local function FindBestPvPPlayer()
     return best
 end
 
+local function FindBestFarmMob()
+    local _, myHRP = GetChar()
+    if not myHRP then return nil end
+    local best, bestDist = nil, math.huge
+
+    local enemies = Workspace:FindFirstChild("Enemies")
+    local list = enemies and enemies:GetChildren() or {}
+    for _, mob in ipairs(list) do
+        local hrp = mob:FindFirstChild("HumanoidRootPart")
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        if hrp and hum and hum.Health > 0 then
+            local d = (myHRP.Position - hrp.Position).Magnitude
+            if d < bestDist then
+                bestDist = d
+                best = {Player=nil, Char=mob, HRP=hrp, Hum=hum, Bounty=0}
+            end
+        end
+    end
+    return best
+end
+
 -- ============ SMOOTH FLY (NO TELEPORT 773) ============
 local function FlyToTargetSmooth(char, hrp, hum, targetHRP)
     if not hrp or not targetHRP or not targetHRP.Parent then return false end
     local myPos, tgtPos = hrp.Position, targetHRP.Position
     local dist = (tgtPos - myPos).Magnitude
 
-    if dist <= 12 then
+    if dist <= 14 then
         StopFlying()
         hrp.CFrame = CFrame.lookAt(myPos, tgtPos)
         return true
@@ -383,14 +540,12 @@ local function RunCombatTick(t)
     if not char or not myHRP or not hum or hum.Health <= 0 then return end
 
     local mySafe = IsPlayerInSafeZone(char)
-
     if USER.FlyOutSafeZone then
         FlyToTargetSmooth(char, myHRP, hum, t.HRP)
     end
 
-    if mySafe then return end
-
-    ForcePvPOn()
+    if script_mode == "PVP" and mySafe then return end
+    if script_mode == "PVP" then ForcePvPOn() end
 
     local weapons = DetectWeapons()
     local combo = USER.Combos[(State.ComboStep % #USER.Combos) + 1]
@@ -456,11 +611,12 @@ local function ManualServerHop()
     end)
 end
 
--- ============ CHARACTER LIFECYCLE (NO AUTO RESPAWN) ============
+-- ============ CHARACTER LIFECYCLE ============
 local function OnChar(char)
     local hum = char:WaitForChild("Humanoid")
     State.LocalAlive = true
     State.Flying = false
+    UpdateLocalGhost()
     hum.Died:Connect(function()
         State.LocalAlive = false
         ClearLock()
@@ -491,7 +647,11 @@ task.spawn(function()
                 ClearLock()
             end
             if not State.LockedTarget then
-                LockTarget(FindBestPvPPlayer())
+                if script_mode == "PVP" then
+                    LockTarget(FindBestPvPPlayer())
+                else
+                    LockTarget(FindBestFarmMob())
+                end
             end
             local t = State.LockedTarget
             if t and t.HRP and t.HRP.Parent then
@@ -508,8 +668,17 @@ task.spawn(function()
     end
 end)
 
+-- ============ ESP & GHOST UPDATE LOOP ============
+task.spawn(function()
+    while true do
+        task.wait(0.25)
+        UpdateESP()
+        UpdateLocalGhost()
+    end
+end)
+
 -- ============================================================
--- BUNNY AUTOBOUNTY HUB UI (NEON PURPLE MOCKUP + BUNNY ICON)
+-- BUNNY AUTOBOUNTY HUB UI (EXACT MATCH TO SCREENSHOT)
 -- ============================================================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "BunnyAutobountyHubUI"
@@ -517,13 +686,12 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = GuiParent
 
--- Main Card
 local Main = Instance.new("Frame")
 Main.Size = UDim2.new(0, 520, 0, 255)
 Main.Position = UDim2.new(0.5, -260, 0.14, 0)
 Main.BackgroundColor3 = USER.BgDark
 Main.BorderSizePixel = 0
-Main.Active = false -- Non-movable per request
+Main.Active = false
 Main.Parent = ScreenGui
 Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 22)
 
@@ -532,7 +700,6 @@ MainStroke.Color = USER.BorderNeon
 MainStroke.Thickness = 2
 MainStroke.Transparency = 0.1
 
--- Background gradient + faint bunny watermark
 local BgGrad = Instance.new("UIGradient")
 BgGrad.Color = ColorSequence.new({
     ColorSequenceKeypoint.new(0, Color3.fromRGB(14, 9, 24)),
@@ -553,7 +720,6 @@ WatermarkBunny.Font = Enum.Font.GothamBold
 WatermarkBunny.TextSize = 125
 WatermarkBunny.Parent = Main
 
--- Minimize / Close circle button (top right)
 local MinBtn = Instance.new("TextButton")
 MinBtn.Size = UDim2.new(0, 36, 0, 36)
 MinBtn.Position = UDim2.new(1, -42, 0, -8)
@@ -568,7 +734,6 @@ local MinStroke = Instance.new("UIStroke", MinBtn)
 MinStroke.Color = USER.BorderNeon
 MinStroke.Thickness = 2
 
--- Left Circular Bunny Hub Avatar Logo
 local LogoCircle = Instance.new("Frame")
 LogoCircle.Size = UDim2.new(0, 68, 0, 68)
 LogoCircle.Position = UDim2.new(0, 16, 0, 14)
@@ -600,7 +765,6 @@ LogoText.Font = Enum.Font.GothamBold
 LogoText.TextSize = 8
 LogoText.Parent = LogoCircle
 
--- Vertical divider
 local Divider = Instance.new("Frame")
 Divider.Size = UDim2.new(0, 2, 0, 58)
 Divider.Position = UDim2.new(0, 96, 0, 18)
@@ -608,9 +772,8 @@ Divider.BackgroundColor3 = USER.BorderNeon
 Divider.BackgroundTransparency = 0.25
 Divider.Parent = Main
 
--- Header Title & Subtitle
 local HeaderTitle = Instance.new("TextLabel")
-HeaderTitle.Size = UDim2.new(0, 240, 0, 26)
+HeaderTitle.Size = UDim2.new(0, 260, 0, 26)
 HeaderTitle.Position = UDim2.new(0, 110, 0, 14)
 HeaderTitle.BackgroundTransparency = 1
 HeaderTitle.RichText = true
@@ -622,7 +785,7 @@ HeaderTitle.TextXAlignment = Enum.TextXAlignment.Left
 HeaderTitle.Parent = Main
 
 local HeaderSub = Instance.new("TextLabel")
-HeaderSub.Size = UDim2.new(0, 240, 0, 18)
+HeaderSub.Size = UDim2.new(0, 260, 0, 18)
 HeaderSub.Position = UDim2.new(0, 110, 0, 42)
 HeaderSub.BackgroundTransparency = 1
 HeaderSub.Text = "—   " .. USER.SubTitle .. "   —"
@@ -632,9 +795,8 @@ HeaderSub.TextSize = 11
 HeaderSub.TextXAlignment = Enum.TextXAlignment.Left
 HeaderSub.Parent = Main
 
--- Mode Badge ("IDLE" / "HUNTING")
 local ModeBadge = Instance.new("Frame")
-ModeBadge.Size = UDim2.new(0, 86, 0, 20)
+ModeBadge.Size = UDim2.new(0, 96, 0, 20)
 ModeBadge.Position = UDim2.new(0, 110, 0, 64)
 ModeBadge.BackgroundColor3 = Color3.fromRGB(34, 20, 56)
 ModeBadge.Parent = Main
@@ -643,13 +805,12 @@ Instance.new("UICorner", ModeBadge).CornerRadius = UDim.new(1, 0)
 local ModeBadgeTxt = Instance.new("TextLabel")
 ModeBadgeTxt.Size = UDim2.new(1, 0, 1, 0)
 ModeBadgeTxt.BackgroundTransparency = 1
-ModeBadgeTxt.Text = "IDLE • Auto Bounty off"
+ModeBadgeTxt.Text = "IDLE • " .. script_mode
 ModeBadgeTxt.TextColor3 = USER.AccentBright
 ModeBadgeTxt.Font = Enum.Font.GothamBold
 ModeBadgeTxt.TextSize = 9
 ModeBadgeTxt.Parent = ModeBadge
 
--- Top Right Gain + Bounty
 local ThisServerGain = Instance.new("TextLabel")
 ThisServerGain.Size = UDim2.new(0, 120, 0, 34)
 ThisServerGain.Position = UDim2.new(1, -132, 0, 18)
@@ -672,7 +833,6 @@ BountyTotalLbl.TextSize = 11
 BountyTotalLbl.TextXAlignment = Enum.TextXAlignment.Right
 BountyTotalLbl.Parent = Main
 
--- 4 Stat Cards
 local function MakeNeonStatCard(xPos, iconText, title, initVal)
     local Card = Instance.new("Frame")
     Card.Size = UDim2.new(0, 116, 0, 54)
@@ -719,12 +879,11 @@ local function MakeNeonStatCard(xPos, iconText, title, initVal)
     return V
 end
 
-local PerHourVal = MakeNeonStatCard(16, "⚔", "FPS BOOST", "0/h")
+local PerHourVal = MakeNeonStatCard(16, "⚔", "PER HOUR", "0/h")
 local KillsVal = MakeNeonStatCard(140, "💀", "KILLS", "0")
 local RuntimeVal = MakeNeonStatCard(264, "⏱", "RUNTIME", "00:00:00")
 local AllServersVal = MakeNeonStatCard(388, "👥", "ALL SERVERS", "0")
 
--- Server Stay Bar
 local StayTitle = Instance.new("TextLabel")
 StayTitle.Size = UDim2.new(0, 180, 0, 16)
 StayTitle.Position = UDim2.new(0, 18, 0, 158)
@@ -759,12 +918,11 @@ BarStroke.Thickness = 1
 BarStroke.Transparency = 0.5
 
 local StayBarFill = Instance.new("Frame")
-StayBarFill.Size = UDim2.new(0.54, 0, 1, 0)
+StayBarFill.Size = UDim2.new(0, 0, 1, 0)
 StayBarFill.BackgroundColor3 = USER.AccentBright
 StayBarFill.Parent = StayBarBg
 Instance.new("UICorner", StayBarFill).CornerRadius = UDim.new(1, 0)
 
--- Bottom 3 Pill Buttons: Start / Hop / Menu
 local StartStopBtn = Instance.new("TextButton")
 StartStopBtn.Size = UDim2.new(0, 156, 0, 38)
 StartStopBtn.Position = UDim2.new(0, 16, 1, -48)
@@ -809,10 +967,10 @@ MenuStroke.Color = USER.BorderNeon
 MenuStroke.Thickness = 1.5
 MenuStroke.Transparency = 0.3
 
--- Small Menu Overlay (only Auto Bounty options)
+-- Menu Overlay (slightly bigger for easy toggling)
 local MenuOverlay = Instance.new("Frame")
-MenuOverlay.Size = UDim2.new(0, 220, 0, 82)
-MenuOverlay.Position = UDim2.new(1, -236, 1, -132)
+MenuOverlay.Size = UDim2.new(0, 280, 0, 150)
+MenuOverlay.Position = UDim2.new(1, -296, 1, -200)
 MenuOverlay.BackgroundColor3 = Color3.fromRGB(16, 10, 26)
 MenuOverlay.Visible = false
 MenuOverlay.ZIndex = 10
@@ -824,7 +982,7 @@ MoStroke.Thickness = 1.5
 
 local function AddMiniToggle(txt, pos, init, cb)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0.46, 0, 0, 28)
+    b.Size = UDim2.new(0.46, 0, 0, 32)
     b.Position = pos
     b.BackgroundColor3 = USER.CardBg
     b.Text = txt .. ": " .. (init and "ON" or "OFF")
@@ -842,58 +1000,91 @@ local function AddMiniToggle(txt, pos, init, cb)
     end)
 end
 
-AddMiniToggle("Force PvP", UDim2.new(0.03, 0, 0, 6), true, function(v) USER.ForcePvP = v end)
-AddMiniToggle("Fly Safe-Out", UDim2.new(0.51, 0, 0, 6), true, function(v) USER.FlyOutSafeZone = v end)
-AddMiniToggle("Bounty Only", UDim2.new(0.03, 0, 0, 40), false, function(v) USER.OnlyBountyPlayers = v end)
-AddMiniToggle("Fast Fly", UDim2.new(0.51, 0, 0, 40), true, function(v) USER.FlySpeed = v and 115 or 70 end)
+AddMiniToggle("Silent Aim", UDim2.new(0.03, 0, 0, 6), true, function(v) USER.SilentAim = v end)
+AddMiniToggle("Prediction", UDim2.new(0.51, 0, 0, 6), true, function(v) USER.SkillPrediction = v end)
+AddMiniToggle("ESP / Chams", UDim2.new(0.03, 0, 0, 44), true, function(v) USER.ESPEnabled = v end)
+AddMiniToggle("Local Ghost", UDim2.new(0.51, 0, 0, 44), false, function(v) USER.LocalGhost = v end)
+AddMiniToggle("Force PvP", UDim2.new(0.03, 0, 0, 82), true, function(v) USER.ForcePvP = v end)
+AddMiniToggle("Fly Safe-Out", UDim2.new(0.51, 0, 0, 82), true, function(v) USER.FlyOutSafeZone = v end)
+AddMiniToggle("Bounty Only", UDim2.new(0.03, 0, 0, 118), false, function(v) USER.OnlyBountyPlayers = v end)
 
--- ============ MATCHING BUNNY PROFILE CIRCULAR MINIMIZE ICON ============
+-- ============ SMALL BUNNY CIRCULAR MINIMIZE ICON ============
 local MiniCircle = Instance.new("TextButton")
 MiniCircle.Name = "BunnyMiniProfile"
-MiniCircle.Size = UDim2.new(0, 56, 0, 56)
+MiniCircle.Size = UDim2.new(0, 48, 0, 48)
 MiniCircle.Position = UDim2.new(0, 16, 0.40, 0)
-MiniCircle.BackgroundColor3 = Color3.fromRGB(14, 9, 24)
+MiniCircle.BackgroundColor3 = Color3.fromRGB(12, 8, 22)
 MiniCircle.Text = ""
+MiniCircle.AutoButtonColor = false
 MiniCircle.Active = true
 MiniCircle.Visible = false
 MiniCircle.Parent = ScreenGui
 Instance.new("UICorner", MiniCircle).CornerRadius = UDim.new(1, 0)
 
 local MiniStroke = Instance.new("UIStroke", MiniCircle)
-MiniStroke.Color = USER.BorderNeon
+MiniStroke.Color = Color3.fromRGB(180, 100, 255)
 MiniStroke.Thickness = 2.5
 
-local MiniBunnyIcon = Instance.new("TextLabel")
-MiniBunnyIcon.Size = UDim2.new(1, 0, 0.78, 0)
-MiniBunnyIcon.Position = UDim2.new(0, 0, -1, 0)
-MiniBunnyIcon.BackgroundTransparency = 1
-MiniBunnyIcon.Text = "🐰"
-MiniBunnyIcon.TextColor3 = USER.TextWhite
-MiniBunnyIcon.Font = Enum.Font.GothamBold
-MiniBunnyIcon.TextSize = 26
-MiniBunnyIcon.Parent = MiniCircle
+local MiniGlow = Instance.new("UIStroke", MiniCircle)
+MiniGlow.Color = Color3.fromRGB(130, 50, 255)
+MiniGlow.Thickness = 5
+MiniGlow.Transparency = 0.65
+
+local MiniInner = Instance.new("Frame")
+MiniInner.Size = UDim2.new(0, 38, 0, 38)
+MiniInner.Position = UDim2.new(0.5, -19, 0.5, -19)
+MiniInner.BackgroundColor3 = Color3.fromRGB(18, 10, 32)
+MiniInner.BorderSizePixel = 0
+MiniInner.Parent = MiniCircle
+Instance.new("UICorner", MiniInner).CornerRadius = UDim.new(1, 0)
+
+local MiniInnerStroke = Instance.new("UIStroke", MiniInner)
+MiniInnerStroke.Color = Color3.fromRGB(168, 85, 247)
+MiniInnerStroke.Thickness = 1.5
+MiniInnerStroke.Transparency = 0.2
 
 local MiniCrown = Instance.new("TextLabel")
-MiniCrown.Size = UDim2.new(0, 18, 0, 14)
-MiniCrown.Position = UDim2.new(0, 0, 0, 0)
+MiniCrown.Size = UDim2.new(0, 18, 0, 12)
+MiniCrown.Position = UDim2.new(0.5, -9, 0, -2)
 MiniCrown.BackgroundTransparency = 1
 MiniCrown.Text = "👑"
-MiniCrown.TextColor3 = USER.AccentBright
+MiniCrown.TextColor3 = Color3.fromRGB(205, 140, 255)
 MiniCrown.Font = Enum.Font.GothamBold
-MiniCrown.TextSize = 11
+MiniCrown.TextSize = 10
+MiniCrown.ZIndex = 3
 MiniCrown.Parent = MiniCircle
 
+local MiniBunnyIcon = Instance.new("TextLabel")
+MiniBunnyIcon.Size = UDim2.new(1, 0, 0, 22)
+MiniBunnyIcon.Position = UDim2.new(0, 0, 0, 8)
+MiniBunnyIcon.BackgroundTransparency = 1
+MiniBunnyIcon.Text = "🐰"
+MiniBunnyIcon.TextColor3 = Color3.fromRGB(225, 180, 255)
+MiniBunnyIcon.Font = Enum.Font.GothamBold
+MiniBunnyIcon.TextSize = 20
+MiniBunnyIcon.Parent = MiniInner
+
+local MiniText = Instance.new("TextLabel")
+MiniText.Size = UDim2.new(1, 0, 0, 8)
+MiniText.Position = UDim2.new(0, 0, 0, 26)
+MiniText.BackgroundTransparency = 1
+MiniText.Text = "BUNNY"
+MiniText.TextColor3 = Color3.fromRGB(210, 150, 255)
+MiniText.Font = Enum.Font.GothamBold
+MiniText.TextSize = 6
+MiniText.Parent = MiniInner
+
 local MiniStatusDot = Instance.new("Frame")
-MiniStatusDot.Size = UDim2.new(0, 11, 0, 11)
-MiniStatusDot.Position = UDim2.new(1, -14, 1, -14)
+MiniStatusDot.Size = UDim2.new(0, 9, 0, 9)
+MiniStatusDot.Position = UDim2.new(1, -11, 1, -11)
 MiniStatusDot.BackgroundColor3 = Color3.fromRGB(130, 130, 150)
+MiniStatusDot.ZIndex = 4
 MiniStatusDot.Parent = MiniCircle
 Instance.new("UICorner", MiniStatusDot).CornerRadius = UDim.new(1, 0)
 local DotStroke = Instance.new("UIStroke", MiniStatusDot)
-DotStroke.Color = USER.BorderNeon
+DotStroke.Color = Color3.fromRGB(180, 100, 255)
 DotStroke.Thickness = 1.5
 
--- Make MiniCircle Draggable & Tappable to reopen main UI
 local function MakeMovableAndTappable(obj, onTap)
     local dragging = false
     local dragStart, startPos, moved = nil, nil, false
@@ -950,14 +1141,14 @@ StartStopBtn.MouseButton1Click:Connect(function()
         StartStopBtn.Text = "▪  Stop"
         StartStopBtn.BackgroundColor3 = USER.StopRed
         StartStopBtn.TextColor3 = USER.TextWhite
-        ModeBadgeTxt.Text = "HUNTING"
+        ModeBadgeTxt.Text = "HUNTING • " .. script_mode
         ModeBadge.BackgroundColor3 = Color3.fromRGB(56, 24, 96)
         MiniStatusDot.BackgroundColor3 = USER.AccentBright
     else
         StartStopBtn.Text = "▶  Start"
         StartStopBtn.BackgroundColor3 = USER.StartGlow
         StartStopBtn.TextColor3 = USER.TextWhite
-        ModeBadgeTxt.Text = "IDLE • Auto Bounty off"
+        ModeBadgeTxt.Text = "IDLE • " .. script_mode
         ModeBadge.BackgroundColor3 = Color3.fromRGB(34, 20, 56)
         MiniStatusDot.BackgroundColor3 = Color3.fromRGB(130, 130, 150)
         ClearLock()
@@ -996,4 +1187,4 @@ task.spawn(function()
     end
 end)
 
-print("[Bunny Autobounty Hub] Loaded Successfully.")
+print("[Bunny Autobounty Hub] Loaded — Silent Aim + Prediction + ESP + " .. script_mode .. " Mode.")
